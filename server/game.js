@@ -1,4 +1,5 @@
-const EMOJIS = ["🐶", "🐱", "🐭", "🐹", "🦊", "🐻", "🐼", "🐸"];
+const MEMORY_EMOJIS = ["🐶", "🐱", "🐭", "🐹", "🦊", "🐻", "🐼", "🐸"];
+const GAME_TYPES = ["memory", "tictactoe", "connect4", "rps"];
 
 function shuffle(arr) {
   const a = [...arr];
@@ -9,14 +10,6 @@ function shuffle(arr) {
   return a;
 }
 
-function makeDeck() {
-  const pairs = EMOJIS.flatMap((emoji, pairId) => [
-    { id: pairId * 2, pairId, emoji, matched: false },
-    { id: pairId * 2 + 1, pairId, emoji, matched: false },
-  ]);
-  return shuffle(pairs).map((c, index) => ({ ...c, index }));
-}
-
 function makeRoomId() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let id = "";
@@ -24,64 +17,297 @@ function makeRoomId() {
   return id;
 }
 
+function cleanName(name, fallback) {
+  return String(name || "").slice(0, 24).trim() || fallback;
+}
+
+function safeDataImage(value) {
+  if (typeof value !== "string") return null;
+  if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/.test(value)) return null;
+  if (value.length > 280_000) return null; // ~200KB payload cap
+  return value;
+}
+
+// ---------- Memory ----------
+function makeMemoryState(customImages = []) {
+  const faces = customImages.length >= 2 ? customImages.slice(0, 8) : MEMORY_EMOJIS;
+  const pairs = faces.flatMap((face, pairId) => [
+    { id: pairId * 2, pairId, face, matched: false },
+    { id: pairId * 2 + 1, pairId, face, matched: false },
+  ]);
+  const cards = shuffle(pairs).map((c, index) => ({ ...c, index }));
+  return { cards, picks: [], lock: false, custom: customImages.length >= 2 };
+}
+
+function memoryPublicState(state) {
+  return {
+    cards: state.cards.map((c) => ({
+      index: c.index,
+      matched: c.matched,
+      face: c.matched || state.picks.includes(c.index) ? c.face : null,
+    })),
+    picks: [...state.picks],
+    lock: state.lock,
+  };
+}
+
+function memoryAction(room, playerIndex, action) {
+  const state = room.state;
+  if (action.type !== "flip") return { error: "Unknown action." };
+  if (state.lock) return { error: "Board is locked." };
+  const cardIndex = Number(action.index);
+  const card = state.cards[cardIndex];
+  if (!card) return { error: "Invalid card." };
+  if (card.matched) return { error: "Card already matched." };
+  if (state.picks.includes(cardIndex)) return { error: "Card already picked." };
+
+  state.picks.push(cardIndex);
+  if (state.picks.length === 1) {
+    return { room, action: "first" };
+  }
+
+  const [aIdx, bIdx] = state.picks;
+  const a = state.cards[aIdx];
+  const b = state.cards[bIdx];
+  if (a.pairId === b.pairId) {
+    a.matched = true;
+    b.matched = true;
+    room.players[playerIndex].score += 1;
+    state.picks = [];
+    const allMatched = state.cards.every((c) => c.matched);
+    if (allMatched) {
+      room.status = "finished";
+      room.winner = computeWinnerByScore(room);
+      return { room, action: "match", gameOver: true };
+    }
+    return { room, action: "match", gameOver: false };
+  }
+
+  state.lock = true;
+  return { room, action: "mismatch" };
+}
+
+function memoryResolve(room) {
+  const state = room.state;
+  if (!state.lock) return null;
+  state.picks = [];
+  state.lock = false;
+  room.turn = room.turn === 0 ? 1 : 0;
+  return room;
+}
+
+// ---------- Tic Tac Toe ----------
+function makeTttState() {
+  return { board: Array(9).fill(null), marks: ["X", "O"], line: null };
+}
+const TTT_LINES = [
+  [0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6],
+];
+function tttAction(room, playerIndex, action) {
+  if (action.type !== "place") return { error: "Unknown action." };
+  const idx = Number(action.index);
+  if (idx < 0 || idx > 8 || !Number.isInteger(idx)) return { error: "Invalid cell." };
+  const s = room.state;
+  if (s.board[idx]) return { error: "Cell taken." };
+  s.board[idx] = s.marks[playerIndex];
+  const line = TTT_LINES.find(([a,b,c]) => s.board[a] && s.board[a] === s.board[b] && s.board[a] === s.board[c]);
+  if (line) {
+    s.line = line;
+    room.status = "finished";
+    room.players[playerIndex].score += 1;
+    room.winner = { type: "win", player: room.players[playerIndex] };
+    return { room, gameOver: true };
+  }
+  if (s.board.every(Boolean)) {
+    room.status = "finished";
+    room.winner = { type: "tie", players: [...room.players] };
+    return { room, gameOver: true };
+  }
+  room.turn = room.turn === 0 ? 1 : 0;
+  return { room };
+}
+function tttPublicState(state) {
+  return { board: [...state.board], marks: [...state.marks], line: state.line ? [...state.line] : null };
+}
+
+// ---------- Connect 4 ----------
+function makeC4State() {
+  return { cols: 7, rows: 6, board: Array(42).fill(null), marks: ["R", "Y"], last: null, line: null };
+}
+function c4Index(row, col) { return row * 7 + col; }
+function c4CheckWin(board, row, col, mark) {
+  const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+  for (const [dr, dc] of dirs) {
+    const cells = [[row,col]];
+    for (const sign of [1,-1]) {
+      let r = row + dr * sign, c = col + dc * sign;
+      while (r>=0 && r<6 && c>=0 && c<7 && board[c4Index(r,c)] === mark) {
+        cells.push([r,c]); r += dr*sign; c += dc*sign;
+      }
+    }
+    if (cells.length >= 4) return cells.map(([r,c]) => c4Index(r,c));
+  }
+  return null;
+}
+function c4Action(room, playerIndex, action) {
+  if (action.type !== "drop") return { error: "Unknown action." };
+  const col = Number(action.col);
+  if (!Number.isInteger(col) || col < 0 || col > 6) return { error: "Invalid column." };
+  const s = room.state;
+  let row = -1;
+  for (let r = 5; r >= 0; r--) {
+    if (!s.board[c4Index(r, col)]) { row = r; break; }
+  }
+  if (row === -1) return { error: "Column is full." };
+  const mark = s.marks[playerIndex];
+  const idx = c4Index(row, col);
+  s.board[idx] = mark;
+  s.last = idx;
+  const line = c4CheckWin(s.board, row, col, mark);
+  if (line) {
+    s.line = line;
+    room.status = "finished";
+    room.players[playerIndex].score += 1;
+    room.winner = { type: "win", player: room.players[playerIndex] };
+    return { room, gameOver: true };
+  }
+  if (s.board.every(Boolean)) {
+    room.status = "finished";
+    room.winner = { type: "tie", players: [...room.players] };
+    return { room, gameOver: true };
+  }
+  room.turn = room.turn === 0 ? 1 : 0;
+  return { room };
+}
+function c4PublicState(state) {
+  return { cols: 7, rows: 6, board: [...state.board], marks: [...state.marks], last: state.last, line: state.line ? [...state.line] : null };
+}
+
+// ---------- Rock Paper Scissors ----------
+function makeRpsState() {
+  return { target: 3, round: 1, picks: [null, null], history: [], lastResult: null };
+}
+const RPS_BEATS = { rock: "scissors", paper: "rock", scissors: "paper" };
+function rpsAction(room, playerIndex, action) {
+  if (action.type !== "pick") return { error: "Unknown action." };
+  const choice = String(action.choice || "").toLowerCase();
+  if (!RPS_BEATS[choice]) return { error: "Invalid choice." };
+  const s = room.state;
+  if (s.picks[playerIndex]) return { error: "Already picked this round." };
+  s.picks[playerIndex] = choice;
+
+  if (!s.picks[0] || !s.picks[1]) {
+    return { room, action: "waiting" };
+  }
+
+  const [p0, p1] = s.picks;
+  let roundWinner = null;
+  if (p0 !== p1) {
+    roundWinner = RPS_BEATS[p0] === p1 ? 0 : 1;
+    room.players[roundWinner].score += 1;
+  }
+  const result = { round: s.round, picks: [p0, p1], winner: roundWinner };
+  s.history.push(result);
+  s.lastResult = result;
+  s.picks = [null, null];
+  s.round += 1;
+
+  const winScore = room.players.find((p) => p.score >= s.target);
+  if (winScore) {
+    room.status = "finished";
+    room.winner = { type: "win", player: winScore };
+    return { room, action: "reveal", gameOver: true };
+  }
+  // alternate starting turn indicator just for UI; RPS is simultaneous
+  room.turn = (s.round - 1) % 2;
+  return { room, action: "reveal", gameOver: false };
+}
+function rpsPublicState(state, playerIndex) {
+  return {
+    target: state.target,
+    round: state.round,
+    // hide opponent pick until both chosen
+    myPick: playerIndex != null ? state.picks[playerIndex] : null,
+    opponentPicked: playerIndex != null ? !!state.picks[playerIndex === 0 ? 1 : 0] : false,
+    picksRevealed: !!state.lastResult && state.picks[0] === null && state.picks[1] === null ? state.lastResult.picks : null,
+    lastResult: state.lastResult,
+    history: state.history.slice(-10),
+  };
+}
+
+// ---------- Shared ----------
+function computeWinnerByScore(room) {
+  const [p1, p2] = room.players;
+  if (!p2) return { type: "none", players: [p1] };
+  if (p1.score > p2.score) return { type: "win", player: p1 };
+  if (p2.score > p1.score) return { type: "win", player: p2 };
+  return { type: "tie", players: [p1, p2] };
+}
+
+function makeState(gameType, config = {}) {
+  if (gameType === "memory") {
+    const imgs = Array.isArray(config.customImages) ? config.customImages.map(safeDataImage).filter(Boolean).slice(0, 8) : [];
+    return makeMemoryState(imgs);
+  }
+  if (gameType === "tictactoe") return makeTttState();
+  if (gameType === "connect4") return makeC4State();
+  if (gameType === "rps") return makeRpsState();
+  throw new Error("Unknown game type");
+}
+
 export class GameManager {
   constructor() {
-    /** @type {Map<string, any>} */
     this.rooms = new Map();
   }
 
-  createRoom(hostName, hostPlayerId) {
+  createRoom(hostName, hostPlayerId, gameType = "memory", config = {}) {
+    if (!GAME_TYPES.includes(gameType)) gameType = "memory";
     let id = makeRoomId();
     while (this.rooms.has(id)) id = makeRoomId();
     const room = {
       id,
-      status: "waiting", // waiting | playing | finished
+      gameType,
+      status: "waiting",
       players: [],
-      cards: makeDeck(),
       turn: 0,
-      picks: [],
-      lock: false,
       winner: null,
       createdAt: Date.now(),
+      state: makeState(gameType, config),
     };
     if (hostName && hostPlayerId) {
-      room.players.push({
-        playerId: hostPlayerId,
-        name: String(hostName).slice(0, 24) || "Player 1",
-        score: 0,
-        connected: true,
-      });
+      room.players.push({ playerId: hostPlayerId, name: cleanName(hostName, "Player 1"), score: 0, connected: true });
     }
     this.rooms.set(id, room);
+    this.scheduleCleanup(id);
     return room;
   }
 
+  scheduleCleanup(id) {
+    setTimeout(() => {
+      const room = this.rooms.get(id);
+      if (room) this.rooms.delete(id);
+    }, 6 * 60 * 60 * 1000).unref?.();
+  }
+
   getRoom(roomId) {
-    return this.rooms.get(String(roomId).toUpperCase()) || null;
+    return this.rooms.get(String(roomId || "").toUpperCase()) || null;
   }
 
   joinRoom(roomId, name, playerId) {
     const room = this.getRoom(roomId);
     if (!room) return { error: "Room not found." };
-
     const existing = room.players.find((p) => p.playerId === playerId);
     if (existing) {
       existing.connected = true;
-      existing.name = String(name).slice(0, 24) || existing.name;
+      existing.name = cleanName(name, existing.name);
       return { room, playerIndex: room.players.indexOf(existing), rejoined: true };
     }
-
     if (room.players.length >= 2) return { error: "Room is full." };
     if (room.status === "finished") return { error: "Game already finished." };
     if (room.status === "playing") return { error: "Game already started." };
 
     const playerIndex = room.players.length;
-    room.players.push({
-      playerId,
-      name: String(name).slice(0, 24) || `Player ${playerIndex + 1}`,
-      score: 0,
-      connected: true,
-    });
+    room.players.push({ playerId, name: cleanName(name, `Player ${playerIndex + 1}`), score: 0, connected: true });
     if (room.players.length === 2) room.status = "playing";
     return { room, playerIndex, rejoined: false };
   }
@@ -94,99 +320,51 @@ export class GameManager {
     return room;
   }
 
-  /**
-   * Flip a card. Returns an action result describing what happened.
-   * @returns {{error?: string, room?: any, action?: string, picks?: number[], match?: boolean, winner?: any}}
-   */
-  flip(roomId, playerId, cardIndex) {
+  handleAction(roomId, playerId, action) {
     const room = this.getRoom(roomId);
     if (!room) return { error: "Room not found." };
     if (room.status !== "playing") return { error: "Game is not active." };
-    if (room.lock) return { error: "Board is locked." };
-
     const playerIndex = room.players.findIndex((p) => p.playerId === playerId);
     if (playerIndex === -1) return { error: "You are not in this room." };
+
+    if (room.gameType === "rps") {
+      return rpsAction(room, playerIndex, action);
+    }
+
     if (playerIndex !== room.turn) return { error: "Not your turn." };
-
-    const card = room.cards[cardIndex];
-    if (!card) return { error: "Invalid card." };
-    if (card.matched) return { error: "Card already matched." };
-    if (room.picks.includes(cardIndex)) return { error: "Card already picked." };
-
-    room.picks.push(cardIndex);
-
-    if (room.picks.length === 1) {
-      return { room, action: "first", picks: [...room.picks] };
-    }
-
-    // second pick
-    const [aIdx, bIdx] = room.picks;
-    const a = room.cards[aIdx];
-    const b = room.cards[bIdx];
-    const match = a.pairId === b.pairId;
-
-    if (match) {
-      a.matched = true;
-      b.matched = true;
-      room.players[playerIndex].score += 1;
-      room.picks = [];
-      const allMatched = room.cards.every((c) => c.matched);
-      if (allMatched) {
-        room.status = "finished";
-        room.winner = this.computeWinner(room);
-        return { room, action: "match", picks: [aIdx, bIdx], match: true, gameOver: true };
-      }
-      return { room, action: "match", picks: [aIdx, bIdx], match: true, gameOver: false };
-    }
-
-    // mismatch: lock board, caller schedules resolution
-    room.lock = true;
-    return { room, action: "mismatch", picks: [aIdx, bIdx], match: false };
+    if (room.gameType === "memory") return memoryAction(room, playerIndex, action);
+    if (room.gameType === "tictactoe") return tttAction(room, playerIndex, action);
+    if (room.gameType === "connect4") return c4Action(room, playerIndex, action);
+    return { error: "Unknown game type." };
   }
 
   resolveMismatch(roomId) {
     const room = this.getRoom(roomId);
-    if (!room || !room.lock) return null;
-    room.picks = [];
-    room.lock = false;
-    room.turn = room.turn === 0 ? 1 : 0;
-    return room;
+    if (!room || room.gameType !== "memory") return null;
+    return memoryResolve(room);
   }
 
-  computeWinner(room) {
-    const [p1, p2] = room.players;
-    if (!p2) return { type: "none", players: [p1] };
-    if (p1.score > p2.score) return { type: "win", player: p1 };
-    if (p2.score > p1.score) return { type: "win", player: p2 };
-    return { type: "tie", players: [p1, p2] };
-  }
-
-  publicRoom(room) {
-    return {
+  publicRoom(room, playerIndex = null) {
+    const base = {
       id: room.id,
+      gameType: room.gameType,
       status: room.status,
-      players: room.players.map((p) => ({
-        name: p.name,
-        score: p.score,
-        connected: p.connected,
-      })),
-      cards: room.cards.map((c) => ({
-        index: c.index,
-        matched: c.matched,
-        // emoji only revealed when matched or currently picked
-        emoji: c.matched || room.picks.includes(c.index) ? c.emoji : null,
-      })),
+      players: room.players.map((p) => ({ name: p.name, score: p.score, connected: p.connected })),
       turn: room.turn,
-      picks: [...room.picks],
-      lock: room.lock,
       winner: room.winner ? this.publicWinner(room.winner) : null,
+      createdAt: room.createdAt,
     };
+    if (room.gameType === "memory") base.state = memoryPublicState(room.state);
+    else if (room.gameType === "tictactoe") base.state = tttPublicState(room.state);
+    else if (room.gameType === "connect4") base.state = c4PublicState(room.state);
+    else if (room.gameType === "rps") base.state = rpsPublicState(room.state, playerIndex);
+    return base;
   }
 
   publicWinner(winner) {
     if (!winner) return null;
     if (winner.type === "win") return { type: "win", name: winner.player.name, score: winner.player.score };
-    if (winner.type === "tie") return { type: "tie", names: winner.players.map((p) => p.name), score: winner.players[0].score };
+    if (winner.type === "tie") return { type: "tie", names: winner.players.map((p) => p.name), score: winner.players[0]?.score ?? 0 };
     return { type: "none" };
   }
 
@@ -194,3 +372,5 @@ export class GameManager {
     this.rooms.delete(String(roomId).toUpperCase());
   }
 }
+
+export const SUPPORTED_GAMES = GAME_TYPES;

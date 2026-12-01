@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Memory Match</title>
+  <title>Discord Game Arcade</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -11,20 +11,41 @@
   <main class="app">
     <header class="topbar">
       <div>
-        <p class="eyebrow">Multiplayer</p>
-        <h1>Memory Match</h1>
+        <p class="eyebrow">Discord Arcade</p>
+        <h1>Game Night</h1>
       </div>
       <div id="roomBadge" class="room-badge hidden"></div>
     </header>
 
     <section id="lobby" class="panel">
       <h2>Play with a friend</h2>
-      <p class="muted">Create a room or join with a code. Works across different Wi-Fi when hosted on a public URL.</p>
+      <p class="muted">Pick a game, create a room, and share the code/link. Works across different Wi-Fi when hosted publicly.</p>
 
       <label class="field">
         <span>Your name</span>
         <input id="nameInput" maxlength="24" autocomplete="off" placeholder="e.g. Tom" />
       </label>
+
+      <label class="field">
+        <span>Game</span>
+        <select id="gameTypeInput">
+          <option value="memory">Memory Match</option>
+          <option value="tictactoe">Tic Tac Toe</option>
+          <option value="connect4">Connect 4</option>
+          <option value="rps">Rock Paper Scissors</option>
+        </select>
+      </label>
+
+      <div id="memoryOptions" class="subpanel">
+        <div class="subpanel-head">
+          <span>Custom card images (optional)</span>
+          <span class="muted small">Temp for this round</span>
+        </div>
+        <p class="muted small" style="margin:6px 0 10px">Upload 2-8 images for custom pairs. Images are resized in your browser and stored only in memory for this room.</p>
+        <input id="imageInput" type="file" accept="image/*" multiple />
+        <div id="imagePreview" class="image-preview"></div>
+        <button id="clearImagesBtn" class="btn small ghost" type="button">Clear images</button>
+      </div>
 
       <div class="actions">
         <button id="createBtn" class="btn primary">Create room</button>
@@ -48,19 +69,18 @@
         <div class="players">
           <div class="player" id="player0">
             <div class="player-name" id="p0Name">Player 1</div>
-            <div class="player-score"><span id="p0Score">0</span> pairs</div>
+            <div class="player-score"><span id="p0Score">0</span> <span id="p0ScoreLabel">pts</span></div>
           </div>
           <div class="vs">vs</div>
           <div class="player" id="player1">
             <div class="player-name" id="p1Name">Waiting...</div>
-            <div class="player-score"><span id="p1Score">0</span> pairs</div>
+            <div class="player-score"><span id="p1Score">0</span> <span id="p1ScoreLabel">pts</span></div>
           </div>
         </div>
       </div>
 
       <div id="turnInfo" class="turn-info">Waiting for another player...</div>
-
-      <div id="board" class="board" aria-label="Memory board"></div>
+      <div id="board" class="board" aria-label="Game board"></div>
 
       <div class="game-footer">
         <div id="shareInfo" class="share-info"></div>

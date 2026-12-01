@@ -6,11 +6,19 @@ import {
   SlashCommandBuilder,
   Events,
 } from "discord.js";
+import { SUPPORTED_GAMES } from "./game.js";
 
 let client = null;
 let webhookUrl = null;
 let publicUrl = null;
 let gameManager = null;
+
+const GAME_LABELS = {
+  memory: "Memory Match",
+  tictactoe: "Tic Tac Toe",
+  connect4: "Connect 4",
+  rps: "Rock Paper Scissors",
+};
 
 export async function initDiscord(manager, opts = {}) {
   gameManager = manager;
@@ -27,15 +35,11 @@ export async function initDiscord(manager, opts = {}) {
   }
 
   client = new Client({ intents: [GatewayIntentBits.Guilds] });
-
-  client.once(Events.ClientReady, (c) => {
-    console.log(`[discord] Logged in as ${c.user.tag}`);
-  });
+  client.once(Events.ClientReady, (c) => console.log(`[discord] Logged in as ${c.user.tag}`));
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
-    if (interaction.commandName !== "memory") return;
-
+    if (interaction.commandName !== "game") return;
     const sub = interaction.options.getSubcommand();
     if (sub !== "create") {
       await interaction.reply({ content: "Unknown subcommand.", ephemeral: true });
@@ -43,18 +47,16 @@ export async function initDiscord(manager, opts = {}) {
     }
 
     try {
-      const room = gameManager.createRoom();
-      const link = publicUrl ? `${publicUrl}/?room=${room.id}` : `Room code: ${room.id}`;
-      const content = publicUrl
-        ? `🃏 **Memory Match room created!**\nRoom: \`${room.id}\`\nJoin: ${link}`
-        : `🃏 **Memory Match room created!**\nRoom code: \`${room.id}\`\nSet PUBLIC_URL on the server to include a join link.`;
-
+      const gameType = interaction.options.getString("type") || "memory";
+      const room = gameManager.createRoom(undefined, undefined, gameType);
+      const label = GAME_LABELS[gameType] || gameType;
+      const link = publicUrl ? `${publicUrl}/?room=${room.id}` : null;
+      const content = link
+        ? `🎮 **${label} room created!**\nRoom: \`${room.id}\`\nJoin: ${link}`
+        : `🎮 **${label} room created!**\nRoom code: \`${room.id}\`\nSet PUBLIC_URL on the server to include a join link.`;
       await interaction.reply({ content });
-
       if (webhookUrl) {
-        await sendWebhook({
-          content: `New game room \`${room.id}\` created by ${interaction.user.username}. ${publicUrl ? `Join: ${publicUrl}/?room=${room.id}` : ""}`,
-        }).catch(() => {});
+        await sendWebhook({ content: `New ${label} room \`${room.id}\` created by ${interaction.user.username}. ${link ? `Join: ${link}` : ""}` }).catch(() => {});
       }
     } catch (err) {
       console.error("[discord] command error", err);
@@ -75,10 +77,14 @@ async function registerCommands(token, clientId, guildId) {
     return;
   }
   const command = new SlashCommandBuilder()
-    .setName("memory")
-    .setDescription("Memory Match game")
+    .setName("game")
+    .setDescription("Create multiplayer game rooms")
     .addSubcommand((sub) =>
-      sub.setName("create").setDescription("Create a new memory game room and get a join link")
+      sub.setName("create").setDescription("Create a new game room and get a join link")
+        .addStringOption((opt) =>
+          opt.setName("type").setDescription("Game type").setRequired(false)
+            .addChoices(...SUPPORTED_GAMES.map((g) => ({ name: GAME_LABELS[g] || g, value: g })))
+        )
     )
     .toJSON();
 
@@ -112,19 +118,18 @@ export async function sendWebhook(payload) {
 }
 
 export async function notifyGameEnd(room) {
+  const label = GAME_LABELS[room.gameType] || room.gameType;
   const winner = room.winner;
   let result = "Game over!";
   if (winner?.type === "win") {
     const p = winner.player || winner;
-    result = `🏆 **${p.name}** wins with ${p.score} pairs!`;
+    result = `🏆 **${p.name}** wins!`;
   } else if (winner?.type === "tie") {
     const players = winner.players || [];
     const names = winner.names || players.map((p) => p.name);
-    const score = winner.score ?? players[0]?.score ?? 0;
-    result = `🤝 Tie! ${names.join(" & ")} (${score} pairs each)`;
+    result = `🤝 Tie! ${names.join(" & ")}`;
   }
-
   const scoreline = room.players.map((p) => `${p.name}: ${p.score}`).join(" vs ");
-  const content = `🃏 Memory Match room \`${room.id}\` finished. ${scoreline}. ${result}`;
+  const content = `🎮 ${label} room \`${room.id}\` finished. ${scoreline}. ${result}`;
   await sendWebhook({ content }).catch((err) => console.error("[discord] webhook error", err?.message || err));
 }

@@ -4,7 +4,7 @@ import http from "http";
 import { Server } from "socket.io";
 import path from "path";
 import { fileURLToPath } from "url";
-import { GameManager } from "./game.js";
+import { GameManager, SUPPORTED_GAMES } from "./game.js";
 import { initDiscord, notifyGameEnd } from "./discord.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,39 +15,39 @@ const PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/$/, "");
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server, { maxHttpBufferSize: 3e6 });
 const games = new GameManager();
 
-app.use(express.json());
+app.use(express.json({ limit: "3mb" }));
 app.use(express.static(path.join(__dirname, "..", "public")));
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
+app.get("/api/config", (_req, res) => res.json({ publicUrl: PUBLIC_URL, hasDiscord: !!process.env.DISCORD_TOKEN, games: SUPPORTED_GAMES }));
+app.get("*", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html")));
 
-app.get("/api/config", (_req, res) => {
-  res.json({ publicUrl: PUBLIC_URL, hasDiscord: !!process.env.DISCORD_TOKEN });
-});
+async function emitRoom(room) {
+  const sockets = await io.in(room.id).fetchSockets();
+  for (const s of sockets) {
+    const playerIndex = typeof s.data.playerIndex === "number" ? s.data.playerIndex : null;
+    s.emit("room_state", { ...games.publicRoom(room, playerIndex), yourPlayerIndex: playerIndex });
+  }
+}
 
-// Fallback for direct room links
-app.get("*", (_req, res) => {
-  res.sendFile(path.join(__dirname, "..", "public", "index.html"));
-});
-
-function emitRoom(room) {
-  io.to(room.id).emit("room_state", games.publicRoom(room));
+function bindSocket(socket, roomId, playerId, playerIndex) {
+  socket.data.roomId = roomId;
+  socket.data.playerId = playerId;
+  socket.data.playerIndex = playerIndex;
+  socket.join(roomId);
 }
 
 io.on("connection", (socket) => {
-  let currentRoomId = null;
-  let currentPlayerId = null;
-
-  socket.on("create_room", ({ name, playerId } = {}, cb = () => {}) => {
+  socket.on("create_room", ({ name, playerId, gameType = "memory", config = {} } = {}, cb = () => {}) => {
     try {
       if (!name || !playerId) return cb({ error: "Name and playerId required." });
-      const room = games.createRoom(name, playerId);
-      currentRoomId = room.id;
-      currentPlayerId = playerId;
-      socket.join(room.id);
-      const payload = { room: games.publicRoom(room), playerIndex: 0 };
+      const gt = SUPPORTED_GAMES.includes(gameType) ? gameType : "memory";
+      const room = games.createRoom(name, playerId, gt, config);
+      bindSocket(socket, room.id, playerId, 0);
+      const payload = { room: { ...games.publicRoom(room, 0), yourPlayerIndex: 0 }, playerIndex: 0 };
       cb(payload);
       emitRoom(room);
     } catch (err) {
@@ -61,10 +61,8 @@ io.on("connection", (socket) => {
       if (!roomId || !name || !playerId) return cb({ error: "Room code, name, and playerId required." });
       const result = games.joinRoom(roomId, name, playerId);
       if (result.error) return cb({ error: result.error });
-      currentRoomId = result.room.id;
-      currentPlayerId = playerId;
-      socket.join(result.room.id);
-      cb({ room: games.publicRoom(result.room), playerIndex: result.playerIndex, rejoined: result.rejoined });
+      bindSocket(socket, result.room.id, playerId, result.playerIndex);
+      cb({ room: { ...games.publicRoom(result.room, result.playerIndex), yourPlayerIndex: result.playerIndex }, playerIndex: result.playerIndex, rejoined: result.rejoined });
       emitRoom(result.room);
     } catch (err) {
       console.error("join_room error", err);
@@ -72,35 +70,38 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("flip", ({ roomId, cardIndex } = {}, cb = () => {}) => {
+  function handleActionEvent(roomId, action, cb) {
     try {
-      const rid = roomId || currentRoomId;
-      if (!rid || currentPlayerId == null) return cb?.({ error: "Not in a room." });
-      const result = games.flip(rid, currentPlayerId, Number(cardIndex));
+      const rid = roomId || socket.data.roomId;
+      const pid = socket.data.playerId;
+      if (!rid || !pid) return cb?.({ error: "Not in a room." });
+      const result = games.handleAction(rid, pid, action);
       if (result.error) return cb?.({ error: result.error });
-
       emitRoom(result.room);
       cb?.({ ok: true, action: result.action });
-
       if (result.action === "mismatch") {
         setTimeout(() => {
           const updated = games.resolveMismatch(rid);
           if (updated) emitRoom(updated);
         }, 950);
       }
-
       if (result.gameOver) {
         notifyGameEnd(result.room).catch((err) => console.error("[discord] notify failed", err?.message || err));
       }
     } catch (err) {
-      console.error("flip error", err);
-      cb?.({ error: "Failed to flip card." });
+      console.error("action error", err);
+      cb?.({ error: "Action failed." });
     }
-  });
+  }
+
+  socket.on("action", ({ roomId, action } = {}, cb = () => {}) => handleActionEvent(roomId, action, cb));
+  // backward compat for memory
+  socket.on("flip", ({ roomId, cardIndex } = {}, cb = () => {}) => handleActionEvent(roomId, { type: "flip", index: Number(cardIndex) }, cb));
 
   socket.on("disconnect", () => {
-    if (currentRoomId && currentPlayerId) {
-      const room = games.setConnected(currentRoomId, currentPlayerId, false);
+    const { roomId, playerId } = socket.data || {};
+    if (roomId && playerId) {
+      const room = games.setConnected(roomId, playerId, false);
       if (room) emitRoom(room);
     }
   });

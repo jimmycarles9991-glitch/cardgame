@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Multiplayer card memory game with Discord bot/webhook integration",
+  "description": "Multiplayer browser game arcade with Discord bot/webhook integration",
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js"
