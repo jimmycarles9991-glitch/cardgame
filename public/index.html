@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Memory Match</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="bg"></div>
+  <main class="app">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Multiplayer</p>
+        <h1>Memory Match</h1>
+      </div>
+      <div id="roomBadge" class="room-badge hidden"></div>
+    </header>
+
+    <section id="lobby" class="panel">
+      <h2>Play with a friend</h2>
+      <p class="muted">Create a room or join with a code. Works across different Wi-Fi when hosted on a public URL.</p>
+
+      <label class="field">
+        <span>Your name</span>
+        <input id="nameInput" maxlength="24" autocomplete="off" placeholder="e.g. Tom" />
+      </label>
+
+      <div class="actions">
+        <button id="createBtn" class="btn primary">Create room</button>
+      </div>
+
+      <div class="divider"><span>or join</span></div>
+
+      <label class="field">
+        <span>Room code</span>
+        <input id="roomInput" maxlength="8" autocomplete="off" placeholder="ABCDE" />
+      </label>
+      <div class="actions">
+        <button id="joinBtn" class="btn">Join room</button>
+      </div>
+
+      <p id="lobbyError" class="error"></p>
+    </section>
+
+    <section id="game" class="panel hidden">
+      <div class="status-row">
+        <div class="players">
+          <div class="player" id="player0">
+            <div class="player-name" id="p0Name">Player 1</div>
+            <div class="player-score"><span id="p0Score">0</span> pairs</div>
+          </div>
+          <div class="vs">vs</div>
+          <div class="player" id="player1">
+            <div class="player-name" id="p1Name">Waiting...</div>
+            <div class="player-score"><span id="p1Score">0</span> pairs</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="turnInfo" class="turn-info">Waiting for another player...</div>
+
+      <div id="board" class="board" aria-label="Memory board"></div>
+
+      <div class="game-footer">
+        <div id="shareInfo" class="share-info"></div>
+        <button id="copyLinkBtn" class="btn small">Copy invite link</button>
+        <button id="leaveBtn" class="btn small ghost">Leave</button>
+      </div>
+      <p id="gameError" class="error"></p>
+    </section>
+  </main>
+
+  <div id="overlay" class="overlay hidden">
+    <div class="overlay-card">
+      <h2 id="overlayTitle">Game over</h2>
+      <p id="overlayBody"></p>
+      <button id="overlayClose" class="btn primary">Back to lobby</button>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
