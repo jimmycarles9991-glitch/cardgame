@@ -1,316 +1,549 @@
 (() => {
   const socket = io();
   const $ = (id) => document.getElementById(id);
-  const lobby = $("lobby"), game = $("game");
-  const nameInput = $("nameInput"), roomInput = $("roomInput"), gameTypeInput = $("gameTypeInput");
-  const createBtn = $("createBtn"), joinBtn = $("joinBtn");
-  const lobbyError = $("lobbyError"), gameError = $("gameError");
-  const boardEl = $("board"), turnInfo = $("turnInfo"), roomBadge = $("roomBadge");
-  const shareInfo = $("shareInfo"), copyLinkBtn = $("copyLinkBtn"), leaveBtn = $("leaveBtn");
-  const overlay = $("overlay"), overlayTitle = $("overlayTitle"), overlayBody = $("overlayBody"), overlayClose = $("overlayClose");
-  const memoryOptions = $("memoryOptions"), imageInput = $("imageInput"), imagePreview = $("imagePreview"), clearImagesBtn = $("clearImagesBtn");
 
-  const STORAGE_KEY = "arcade-v1";
-  const GAME_LABELS = { memory: "Memory Match", tictactoe: "Tic Tac Toe", connect4: "Connect 4", rps: "Rock Paper Scissors" };
-  const SCORE_LABELS = { memory: "pairs", tictactoe: "wins", connect4: "wins", rps: "pts" };
+  // ── screens ──────────────────────────────────────────────
+  const lobbyScreen = $("lobby");
+  const roomScreen  = $("room");
 
-  const state = { playerId: null, name: "", roomId: null, playerIndex: null, room: null, pending: false, customImages: [] };
+  // lobby
+  const nameInput   = $("nameInput");
+  const roomInput   = $("roomInput");
+  const createBtn   = $("createBtn");
+  const joinBtn     = $("joinBtn");
+  const lobbyError  = $("lobbyError");
 
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
-  const uid = () => crypto.randomUUID ? crypto.randomUUID() : "p_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  // room header
+  const roomCodeDisplay = $("roomCodeDisplay");
+  const bigCode         = $("bigCode");
+  const copyCodeBtn     = $("copyCodeBtn");
+  const copyLinkBtn     = $("copyLinkBtn");
+  const leaveBtn        = $("leaveBtn");
+  const pChip0 = $("pChip0"), pChip1 = $("pChip1");
+  const pName0 = $("pName0"), pName1 = $("pName1");
+  const pScore0 = $("pScore0"), pScore1 = $("pScore1");
 
+  // panels
+  const waitingPanel  = $("waitingPanel");
+  const votePanel     = $("votePanel");
+  const votePanelTitle = $("votePanelTitle");
+  const votePanelSub  = $("votePanelSub");
+  const gameGrid      = $("gameGrid");
+  const voteStatus    = $("voteStatus");
+  const confirmVoteBtn = $("confirmVoteBtn");
+  const memoryOpts    = $("memoryOpts");
+  const imageInput    = $("imageInput");
+  const imagePreview  = $("imagePreview");
+  const clearImagesBtn = $("clearImagesBtn");
+  const gamePanel     = $("gamePanel");
+  const turnBanner    = $("turnBanner");
+  const boardEl       = $("board");
+  const gameError     = $("gameError");
+  const gameOverPanel = $("gameOverPanel");
+  const goEmoji       = $("goEmoji");
+  const goTitle       = $("goTitle");
+  const goBody        = $("goBody");
+  const goScores      = $("goScores");
+  const playAgainBtn  = $("playAgainBtn");
+
+  // ── state ────────────────────────────────────────────────
+  const STORAGE_KEY = "arcade-v2";
+  const GAMES = [
+    { id: "memory",   name: "Memory",    icon: "🃏" },
+    { id: "tictactoe",name: "Tic-Tac-Toe", icon: "⭕" },
+    { id: "connect4", name: "Connect 4", icon: "🔴" },
+    { id: "rps",      name: "Rock Paper Scissors", icon: "✂️" },
+  ];
+
+  const st = {
+    playerId: null,
+    name: "",
+    roomId: null,
+    playerIndex: null,
+    room: null,
+    pending: false,
+    myVote: null,
+    customImages: [],
+  };
+
+  // ── persist ───────────────────────────────────────────────
   function load() {
     try {
-      const data = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-      if (!data) return;
-      if (data.playerId) state.playerId = data.playerId;
-      if (data.name) state.name = data.name;
-      if (data.roomId) state.roomId = data.roomId;
-      if (typeof data.playerIndex === "number") state.playerIndex = data.playerIndex;
+      const d = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+      if (!d) return;
+      if (d.playerId) st.playerId = d.playerId;
+      if (d.name)     st.name     = d.name;
+      if (d.roomId)   st.roomId   = d.roomId;
+      if (typeof d.playerIndex === "number") st.playerIndex = d.playerIndex;
     } catch {}
   }
   function save() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ playerId: state.playerId, name: state.name, roomId: state.roomId, playerIndex: state.playerIndex }));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        playerId: st.playerId, name: st.name,
+        roomId: st.roomId, playerIndex: st.playerIndex,
+      }));
+    } catch {}
   }
-  function ensureIdentity() { if (!state.playerId) state.playerId = uid(); const n = nameInput.value.trim(); if (n) state.name = n; save(); }
-  function setLobbyError(msg = "") { lobbyError.textContent = msg; }
-  function setGameError(msg = "") { gameError.textContent = msg; }
-  function roomLink(id) { return `${window.location.origin}/?room=${encodeURIComponent(id)}`; }
-  function currentPlayer() { return state.room && state.playerIndex != null ? state.room.players[state.playerIndex] : null; }
-
-  function showLobby() {
-    lobby.classList.remove("hidden"); game.classList.add("hidden"); roomBadge.classList.add("hidden"); overlay.classList.add("hidden");
-    state.room = null; state.roomId = null; state.playerIndex = null; save();
-  }
-  function showGame() { lobby.classList.add("hidden"); game.classList.remove("hidden"); }
-
-  function isMyTurn() {
-    const r = state.room;
-    if (!r || r.status !== "playing") return false;
-    if (r.gameType === "rps") return !r.state.myPick;
-    if (r.gameType === "memory") return r.turn === state.playerIndex && !r.state.lock;
-    return r.turn === state.playerIndex;
+  function ensureId() {
+    if (!st.playerId) st.playerId = typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID() : "p_" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const n = nameInput.value.trim();
+    if (n) st.name = n;
+    save();
   }
 
-  // ---------- image upload ----------
+  // ── errors ────────────────────────────────────────────────
+  const setLobbyErr = (m = "") => lobbyError.textContent = m;
+  const setGameErr  = (m = "") => gameError.textContent  = m;
+
+  // ── images ────────────────────────────────────────────────
   async function fileToDataUrl(file) {
-    const data = await new Promise((resolve, reject) => {
-      const img = new Image();
-      const url = URL.createObjectURL(file);
-      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
-      img.onerror = (e) => { URL.revokeObjectURL(url); reject(e); };
-      img.src = url;
+    const img = await new Promise((res, rej) => {
+      const o = URL.createObjectURL(file);
+      const i = new Image();
+      i.onload = () => { URL.revokeObjectURL(o); res(i); };
+      i.onerror = e => { URL.revokeObjectURL(o); rej(e); };
+      i.src = o;
     });
     const max = 256;
-    let { width: w, height: h } = data;
+    let { width: w, height: h } = img;
     if (w > h && w > max) { h = Math.round(h * max / w); w = max; }
-    else if (h > max) { w = Math.round(w * max / h); h = max; }
-    const canvas = document.createElement("canvas");
-    canvas.width = w; canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(data, 0, 0, w, h);
-    let out = canvas.toDataURL("image/jpeg", 0.72);
-    if (out.length > 180000) out = canvas.toDataURL("image/jpeg", 0.5);
+    else if (h > max)     { w = Math.round(w * max / h); h = max; }
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    c.getContext("2d").drawImage(img, 0, 0, w, h);
+    let out = c.toDataURL("image/jpeg", 0.72);
+    if (out.length > 180000) out = c.toDataURL("image/jpeg", 0.5);
     return out;
   }
-
   function renderImagePreview() {
-    imagePreview.innerHTML = state.customImages.map((src, i) => `<img src="${src}" alt="Custom image ${i+1}">`).join("");
+    imagePreview.innerHTML = st.customImages
+      .map((s, i) => `<img src="${s}" alt="img${i+1}">`)
+      .join("");
   }
-
   imageInput.addEventListener("change", async () => {
     const files = Array.from(imageInput.files || []).slice(0, 8);
     if (!files.length) return;
-    setLobbyError("");
+    setLobbyErr("");
     try {
       const imgs = [];
-      for (const f of files.slice(0, 8)) {
-        if (!f.type.startsWith("image/")) continue;
-        imgs.push(await fileToDataUrl(f));
-      }
-      state.customImages = imgs.slice(0, 8);
+      for (const f of files) if (f.type.startsWith("image/")) imgs.push(await fileToDataUrl(f));
+      st.customImages = imgs.slice(0, 8);
       renderImagePreview();
-      if (state.customImages.length === 1) setLobbyError("Add at least 2 images for custom pairs, or clear to use emojis.");
-    } catch {
-      setLobbyError("Failed to process images.");
-    }
+      if (st.customImages.length === 1) setLobbyErr("Add at least 2 images, or clear to use emojis.");
+    } catch { setLobbyErr("Failed to process images."); }
   });
-  clearImagesBtn.addEventListener("click", () => { state.customImages = []; imageInput.value = ""; renderImagePreview(); setLobbyError(""); });
-  gameTypeInput.addEventListener("change", () => { memoryOptions.classList.toggle("hidden", gameTypeInput.value !== "memory"); });
-  memoryOptions.classList.toggle("hidden", gameTypeInput.value !== "memory");
+  clearImagesBtn.addEventListener("click", () => {
+    st.customImages = []; imageInput.value = ""; renderImagePreview();
+  });
 
-  // ---------- rendering ----------
+  // ── room link ─────────────────────────────────────────────
+  function roomLink(id) { return `${location.origin}/?room=${encodeURIComponent(id)}`; }
+  async function copyLink() {
+    if (!st.roomId) return;
+    try {
+      await navigator.clipboard.writeText(roomLink(st.roomId));
+      copyCodeBtn.title = "Copied!";
+      setTimeout(() => copyCodeBtn.title = "Copy invite link", 1400);
+    } catch {}
+  }
+
+  // ── panels ────────────────────────────────────────────────
+  function hideAllPanels() {
+    waitingPanel.classList.add("hidden");
+    votePanel.classList.add("hidden");
+    gamePanel.classList.add("hidden");
+    gameOverPanel.classList.add("hidden");
+  }
+  function showPanel(el) {
+    hideAllPanels();
+    el.classList.remove("hidden");
+  }
+
+  // ── show screens ─────────────────────────────────────────
+  function showLobby() {
+    lobbyScreen.classList.remove("hidden");
+    roomScreen.classList.add("hidden");
+    setLobbyErr("");
+  }
+  function showRoom() {
+    lobbyScreen.classList.add("hidden");
+    roomScreen.classList.remove("hidden");
+  }
+
+  // ── header update ─────────────────────────────────────────
+  function updateHeader(r) {
+    const id = r?.id || st.roomId || "—";
+    roomCodeDisplay.textContent = id;
+    bigCode.textContent = id;
+
+    const p0 = r?.players?.[0], p1 = r?.players?.[1];
+    pName0.textContent  = p0 ? p0.name : "—";
+    pName1.textContent  = p1 ? p1.name : "Waiting…";
+    pScore0.textContent = p0 ? p0.score : 0;
+    pScore1.textContent = p1 ? p1.score : 0;
+
+    pChip0.classList.toggle("active", r?.status === "playing" && r?.turn === 0);
+    pChip1.classList.toggle("active", r?.status === "playing" && r?.turn === 1);
+    pChip0.classList.toggle("me", st.playerIndex === 0);
+    pChip1.classList.toggle("me", st.playerIndex === 1);
+  }
+
+  // ── render room state ─────────────────────────────────────
   function render() {
-    const r = state.room; if (!r) return;
-    showGame();
-    roomBadge.textContent = `${GAME_LABELS[r.gameType] || r.gameType} · ${r.id}`;
-    roomBadge.classList.remove("hidden");
+    const r = st.room;
+    showRoom();
+    updateHeader(r);
+    if (!r) { showPanel(waitingPanel); return; }
 
-    const p0 = r.players[0], p1 = r.players[1];
-    $("p0Name").textContent = p0 ? p0.name : "Player 1";
-    $("p1Name").textContent = p1 ? p1.name : "Waiting...";
-    $("p0Score").textContent = p0 ? p0.score : 0;
-    $("p1Score").textContent = p1 ? p1.score : 0;
-    const sl = SCORE_LABELS[r.gameType] || "pts";
-    $("p0ScoreLabel").textContent = sl; $("p1ScoreLabel").textContent = sl;
-    if (r.gameType === "rps") {
-      const myIdx = state.playerIndex;
-      const myNeedsPick = r.status === "playing" && !r.state.myPick;
-      const oppNeedsPick = r.status === "playing" && !r.state.opponentPicked;
-      $("player0").classList.toggle("active", myIdx === 0 ? myNeedsPick : oppNeedsPick);
-      $("player1").classList.toggle("active", myIdx === 1 ? myNeedsPick : oppNeedsPick);
+    if (r.status === "waiting") { showPanel(waitingPanel); return; }
+
+    if (r.status === "voting") { renderVotePanel(r); return; }
+
+    if (r.status === "finished") { renderGameOver(r); return; }
+
+    if (r.status === "playing") { renderGame(r); return; }
+  }
+
+  // ── vote panel ────────────────────────────────────────────
+  function renderVotePanel(r) {
+    showPanel(votePanel);
+    const isFirst = !r.lastGame;
+    votePanelTitle.textContent = isFirst ? "Pick a game" : "Vote for next game";
+    votePanelSub.textContent   = "Both players vote — highest votes wins.";
+
+    const votes = r.votes || {};  // { gameId: [playerIndex, ...] }
+    const myVote = st.myVote;
+
+    gameGrid.innerHTML = GAMES.map(g => {
+      const voters = votes[g.id] || [];
+      const iVoted = voters.includes(st.playerIndex);
+      const oppVoted = voters.includes(st.playerIndex === 0 ? 1 : 0);
+      let dotHtml = "";
+      if (voters.length) dotHtml = `<span class="game-tile-votes">${voters.length}✓</span>`;
+      return `<button class="game-tile ${iVoted ? "voted" : ""} ${oppVoted && !iVoted ? "voted-opp" : ""}" data-game="${g.id}">
+        ${dotHtml}
+        <span class="game-tile-icon">${g.icon}</span>
+        <span class="game-tile-name">${g.name}</span>
+      </button>`;
+    }).join("");
+
+    gameGrid.querySelectorAll(".game-tile").forEach(btn => {
+      btn.addEventListener("click", () => castVote(btn.dataset.game));
+    });
+
+    // memory opts if memory voted
+    const memVoted = (votes["memory"] || []).includes(st.playerIndex);
+    memoryOpts.classList.toggle("hidden", !memVoted);
+
+    // show confirm button for host (playerIndex 0) once both voted
+    const totalVotes = Object.values(votes).flat().length;
+    if (totalVotes >= 2 && st.playerIndex === 0) {
+      confirmVoteBtn.style.display = "";
     } else {
-      $("player0").classList.toggle("active", r.status === "playing" && r.turn === 0);
-      $("player1").classList.toggle("active", r.status === "playing" && r.turn === 1);
+      confirmVoteBtn.style.display = "none";
     }
-    $("player0").classList.toggle("me", state.playerIndex === 0);
-    $("player1").classList.toggle("me", state.playerIndex === 1);
 
-    renderTurnInfo(r);
-    shareInfo.innerHTML = `Room <strong>${esc(r.id)}</strong> · <span style="opacity:.8">${esc(roomLink(r.id))}</span>`;
+    // status text
+    const myVoteEntry = Object.entries(votes).find(([,ps]) => ps.includes(st.playerIndex));
+    const oppVoteEntry = Object.entries(votes).find(([,ps]) => ps.includes(st.playerIndex === 0 ? 1 : 0));
+    const p1 = r.players[st.playerIndex];
+    const p2 = r.players[st.playerIndex === 0 ? 1 : 0];
+    let statusMsg = "";
+    if (myVoteEntry && oppVoteEntry) {
+      statusMsg = "Both voted!";
+    } else if (myVoteEntry) {
+      statusMsg = `Waiting for ${p2?.name || "opponent"}…`;
+    } else if (oppVoteEntry) {
+      const voted = GAMES.find(g => g.id === oppVoteEntry[0]);
+      statusMsg = `${p2?.name || "Opponent"} voted for ${voted?.name || oppVoteEntry[0]}`;
+    }
+    voteStatus.textContent = statusMsg;
+  }
 
-    if (r.gameType === "memory") renderMemory(r);
+  function castVote(gameId) {
+    if (!st.room || st.room.status !== "voting") return;
+    st.myVote = gameId;
+    socket.emit("vote_game", { roomId: st.room.id, gameId }, (res) => {
+      if (res?.error) console.warn(res.error);
+    });
+  }
+
+  confirmVoteBtn.addEventListener("click", () => {
+    if (!st.room) return;
+    socket.emit("start_voted_game", { roomId: st.room.id }, (res) => {
+      if (res?.error) console.warn(res.error);
+    });
+  });
+
+  // ── game render ───────────────────────────────────────────
+  function isMyTurn() {
+    const r = st.room;
+    if (!r || r.status !== "playing") return false;
+    if (r.gameType === "rps") return !r.state.myPick;
+    if (r.gameType === "memory") return r.turn === st.playerIndex && !r.state.lock;
+    return r.turn === st.playerIndex;
+  }
+
+  function renderGame(r) {
+    showPanel(gamePanel);
+    setGameErr("");
+
+    // turn banner
+    if (r.status !== "playing") {
+      turnBanner.textContent = "";
+      turnBanner.className = "turn-banner";
+    } else if (r.gameType === "rps") {
+      if (r.state.myPick) {
+        turnBanner.textContent = "Waiting for opponent's pick…";
+        turnBanner.className = "turn-banner";
+      } else {
+        turnBanner.textContent = "Pick your move!";
+        turnBanner.className = "turn-banner your-turn";
+      }
+    } else if (isMyTurn()) {
+      turnBanner.textContent = "Your turn";
+      turnBanner.className = "turn-banner your-turn";
+    } else {
+      const n = r.players[r.turn]?.name || "Opponent";
+      turnBanner.textContent = r.state?.lock ? "Checking…" : `${n}'s turn`;
+      turnBanner.className = "turn-banner";
+    }
+
+    if (r.gameType === "memory")   renderMemory(r);
     else if (r.gameType === "tictactoe") renderTTT(r);
-    else if (r.gameType === "connect4") renderC4(r);
-    else if (r.gameType === "rps") renderRPS(r);
-
-    if (r.status === "finished" && r.winner) showOverlay(r);
+    else if (r.gameType === "connect4")  renderC4(r);
+    else if (r.gameType === "rps")       renderRPS(r);
   }
 
-  function renderTurnInfo(r) {
-    turnInfo.classList.remove("your-turn");
-    if (r.status === "waiting") { turnInfo.textContent = "Waiting for another player to join..."; return; }
-    if (r.status === "finished") { turnInfo.textContent = "Game over!"; return; }
-    if (r.gameType === "rps") {
-      if (r.state.myPick) { turnInfo.textContent = "Waiting for opponent's pick..."; }
-      else { turnInfo.textContent = "Pick your move!"; turnInfo.classList.add("your-turn"); }
-      return;
-    }
-    if (isMyTurn()) { turnInfo.textContent = "Your turn"; turnInfo.classList.add("your-turn"); }
-    else { const n = r.players[r.turn]?.name || "Opponent"; turnInfo.textContent = r.state?.lock ? "Checking..." : `${n}'s turn`; }
+  function sendAction(action) {
+    if (!st.room || st.pending) return;
+    setGameErr("");
+    st.pending = true;
+    socket.emit("action", { roomId: st.room.id, action }, res => {
+      st.pending = false;
+      if (res?.error) setGameErr(res.error);
+    });
   }
 
+  // memory
   function renderMemory(r) {
     const myTurn = isMyTurn();
-    boardEl.innerHTML = `<div class="memory-grid">${r.state.cards.map((card) => {
-      const face = card.face;
+    boardEl.innerHTML = `<div class="memory-grid">${r.state.cards.map(card => {
+      const face    = card.face;
       const flipped = !!face;
-      const faceHtml = face ? (String(face).startsWith("data:image") ? `<img src="${face}" alt="card">` : esc(face)) : "";
+      const faceHtml = face
+        ? (String(face).startsWith("data:image") ? `<img src="${face}" alt="">` : face)
+        : "";
       const disabled = !myTurn || card.matched || flipped || r.state.lock;
-      return `<button class="card ${card.matched ? "matched" : ""} ${flipped ? "flipped" : ""}" data-i="${card.index}" ${disabled ? "disabled" : ""}>
-        <div class="card-inner"><div class="card-back"></div><div class="card-face">${faceHtml}</div></div></button>`;
+      return `<button class="card-btn ${card.matched ? "matched" : ""} ${flipped ? "flipped" : ""}"
+        data-i="${card.index}" ${disabled ? "disabled" : ""}>
+        <div class="card-inner">
+          <div class="card-back"></div>
+          <div class="card-face">${faceHtml}</div>
+        </div>
+      </button>`;
     }).join("")}</div>`;
-    boardEl.querySelectorAll(".card:not(:disabled)").forEach((btn) => btn.addEventListener("click", () => sendAction({ type: "flip", index: Number(btn.dataset.i) })));
+    boardEl.querySelectorAll(".card-btn:not(:disabled)").forEach(btn =>
+      btn.addEventListener("click", () => sendAction({ type: "flip", index: +btn.dataset.i }))
+    );
   }
 
+  // tictactoe
   function renderTTT(r) {
     const myTurn = isMyTurn();
     const line = r.state.line || [];
     boardEl.innerHTML = `<div class="ttt-grid">${r.state.board.map((v, i) => {
-      const cls = v === "X" ? "x" : v === "O" ? "o" : "";
-      const win = line.includes(i) ? "win" : "";
-      return `<button class="cell ${cls} ${win}" data-i="${i}" ${(!myTurn || v || r.status !== "playing") ? "disabled" : ""}>${v ? esc(v) : ""}</button>`;
+      const cls  = v === "X" ? "x" : v === "O" ? "o" : "";
+      const win  = line.includes(i) ? "win" : "";
+      const disabled = !myTurn || v || r.status !== "playing";
+      return `<button class="ttt-cell ${cls} ${win} ${v ? "taken" : ""}"
+        data-i="${i}" ${disabled ? "disabled" : ""}>${v || ""}</button>`;
     }).join("")}</div>`;
-    boardEl.querySelectorAll(".cell:not(:disabled)").forEach((btn) => btn.addEventListener("click", () => sendAction({ type: "place", index: Number(btn.dataset.i) })));
+    boardEl.querySelectorAll(".ttt-cell:not(:disabled)").forEach(btn =>
+      btn.addEventListener("click", () => sendAction({ type: "place", index: +btn.dataset.i }))
+    );
   }
 
+  // connect 4
   function renderC4(r) {
     const myTurn = isMyTurn();
-    const line = r.state.line || [];
-    const colBtns = Array.from({length:7}, (_, c) => `<button class="btn small c4-colbtn" data-c="${c}" ${(!myTurn || r.status !== "playing") ? "disabled" : ""}>↓</button>`).join("");
-    const cells = [];
-    for (let row = 0; row < 6; row++) {
-      for (let col = 0; col < 7; col++) {
-        const i = row * 7 + col;
-        const v = r.state.board[i];
-        cells.push(`<button class="c4-cell ${line.includes(i) ? "win" : ""}" data-c="${col}" ${(!myTurn || r.status !== "playing") ? "disabled" : ""}><div class="c4-disc ${v || ""}"></div></button>`);
-      }
-    }
-    boardEl.innerHTML = `<div class="c4-wrap"><div class="c4-cols">${colBtns}</div><div class="c4-grid">${cells.join("")}</div></div>`;
-    boardEl.querySelectorAll("[data-c]:not(:disabled)").forEach((el) => el.addEventListener("click", () => sendAction({ type: "drop", col: Number(el.dataset.c) })));
+    const line   = r.state.line || [];
+    const colBtns = Array.from({ length: 7 }, (_, c) =>
+      `<button class="c4-col-btn" data-c="${c}" ${!myTurn || r.status !== "playing" ? "disabled" : ""}>↓</button>`
+    ).join("");
+    const cells = Array.from({ length: 42 }, (_, i) => {
+      const v = r.state.board[i];
+      const mark = v === "R" ? "r" : v === "Y" ? "y" : "";
+      return `<div class="c4-cell ${mark} ${line.includes(i) ? "win" : ""}"></div>`;
+    }).join("");
+    boardEl.innerHTML = `<div class="c4-wrap">
+      <div class="c4-cols">${colBtns}</div>
+      <div class="c4-grid">${cells}</div>
+    </div>`;
+    boardEl.querySelectorAll(".c4-col-btn:not(:disabled)").forEach(btn =>
+      btn.addEventListener("click", () => sendAction({ type: "drop", col: +btn.dataset.c }))
+    );
   }
 
+  // rps
   function renderRPS(r) {
     const s = r.state;
-    const myPick = s.myPick;
-    const done = r.status === "finished";
     const choices = [
-      { id: "rock", icon: "🪨", label: "Rock" },
-      { id: "paper", icon: "📄", label: "Paper" },
+      { id: "rock",     icon: "🪨", label: "Rock" },
+      { id: "paper",    icon: "📄", label: "Paper" },
       { id: "scissors", icon: "✂️", label: "Scissors" },
     ];
+    const done = r.status === "finished";
+
+    // round pips
+    const myIdx  = st.playerIndex;
+    const oppIdx = myIdx === 0 ? 1 : 0;
+    const pipHtml = (s.history || []).slice(-10).map(h => {
+      const myW = h.winner === myIdx ? "w" : h.winner === oppIdx ? "l" : "";
+      const icon = choices.find(c => c.id === h.picks[myIdx])?.icon || "?";
+      return `<div class="rps-pip ${myW}" title="Round ${h.round}">${icon}</div>`;
+    }).join("");
+
     let resultHtml = "";
     if (s.lastResult) {
-      const lr = s.lastResult;
-      const myIdx = state.playerIndex;
-      const oppIdx = myIdx === 0 ? 1 : 0;
+      const lr  = s.lastResult;
       const myC = lr.picks[myIdx], oppC = lr.picks[oppIdx];
-      const win = lr.winner === myIdx ? "You won the round!" : lr.winner === oppIdx ? "Opponent won the round." : "Round tie.";
-      resultHtml = `<div class="rps-result">Round ${lr.round}: you played <strong>${esc(myC)}</strong>, opponent played <strong>${esc(oppC)}</strong>. ${esc(win)}</div>`;
+      const win = lr.winner === myIdx ? "You won the round! 🎉"
+                : lr.winner === oppIdx ? "Opponent won the round."
+                : "Tied round.";
+      resultHtml = `<div class="rps-result">Round ${lr.round}: <strong>${myC}</strong> vs <strong>${oppC}</strong> — ${win}</div>`;
     }
+
     boardEl.innerHTML = `<div class="rps-wrap">
-      <div class="muted small" style="margin:0 0 8px">First to ${s.target} wins · Round ${s.round}</div>
-      <div class="rps-choices">${choices.map((c) => `<button class="rps-choice ${myPick===c.id?"selected":""}" data-choice="${c.id}" ${(myPick||done)?"disabled":""}><span class="icon">${c.icon}</span>${c.label}</button>`).join("")}</div>
-      <div class="rps-status">${myPick ? "You picked. Waiting for opponent..." : (done ? "Game finished." : "Choose rock, paper, or scissors.")}</div>
+      <div class="muted small">First to ${s.target} · Round ${s.round}</div>
+      <div class="rps-choices">${choices.map(c =>
+        `<button class="rps-btn ${s.myPick === c.id ? "selected" : ""}" data-choice="${c.id}" ${(s.myPick || done) ? "disabled" : ""}>
+          <span class="rps-icon">${c.icon}</span>${c.label}</button>`
+      ).join("")}</div>
+      <div class="rps-status">${s.myPick ? "Waiting for opponent…" : done ? "" : "Pick your move"}</div>
       ${resultHtml}
+      <div class="rps-history">${pipHtml}</div>
     </div>`;
-    boardEl.querySelectorAll(".rps-choice:not(:disabled)").forEach((btn) => btn.addEventListener("click", () => sendAction({ type: "pick", choice: btn.dataset.choice })));
+    boardEl.querySelectorAll(".rps-btn:not(:disabled)").forEach(btn =>
+      btn.addEventListener("click", () => sendAction({ type: "pick", choice: btn.dataset.choice }))
+    );
   }
 
-  function showOverlay(r) {
-    const w = r.winner; if (!w) return;
-    const me = currentPlayer();
-    if (w.type === "win") {
-      overlayTitle.textContent = w.name === me?.name ? "You win!" : `${w.name} wins!`;
-      overlayBody.textContent = r.gameType === "memory" ? `${w.name} found ${w.score} pairs.` : `${w.name} won the game.`;
-    } else if (w.type === "tie") {
-      overlayTitle.textContent = "It's a tie!";
-      overlayBody.textContent = (w.names || []).join(" and ") + " tied.";
+  // ── game over ─────────────────────────────────────────────
+  function renderGameOver(r) {
+    showPanel(gameOverPanel);
+    const w   = r.winner;
+    const me  = r.players?.[st.playerIndex];
+    if (w?.type === "win") {
+      const iWon = w.name === me?.name;
+      goEmoji.textContent = iWon ? "🏆" : "😔";
+      goTitle.textContent = iWon ? "You win!" : `${w.name} wins!`;
+      goBody.textContent  = "";
+    } else if (w?.type === "tie") {
+      goEmoji.textContent = "🤝";
+      goTitle.textContent = "It's a tie!";
+      goBody.textContent  = (w.names || []).join(" and ") + " are tied.";
     } else {
-      overlayTitle.textContent = "Game over"; overlayBody.textContent = "";
+      goEmoji.textContent = "🎮";
+      goTitle.textContent = "Game over";
+      goBody.textContent  = "";
     }
-    overlay.classList.remove("hidden");
+    goScores.innerHTML = (r.players || []).map(p =>
+      `<div class="go-score-item"><strong>${p.score}</strong>${p.name}</div>`
+    ).join("");
   }
 
-  // ---------- actions ----------
-  function sendAction(action) {
-    if (!state.room || state.pending) return;
-    setGameError("");
-    state.pending = true;
-    socket.emit("action", { roomId: state.room.id, action }, (res) => {
-      state.pending = false;
-      if (res?.error) setGameError(res.error);
+  playAgainBtn.addEventListener("click", () => {
+    if (!st.room) return;
+    st.myVote = null;
+    socket.emit("start_voting", { roomId: st.room.id }, res => {
+      if (res?.error) console.warn(res.error);
     });
-  }
+  });
 
+  // ── lobby actions ─────────────────────────────────────────
   function createRoom() {
-    ensureIdentity();
+    ensureId();
     const name = nameInput.value.trim();
-    if (!name) return setLobbyError("Enter your name.");
-    const gameType = gameTypeInput.value || "memory";
-    const config = {};
-    if (gameType === "memory" && state.customImages.length >= 2) config.customImages = state.customImages.slice(0, 8);
-    setLobbyError(""); createBtn.disabled = true;
-    socket.emit("create_room", { name, playerId: state.playerId, gameType, config }, (res) => {
+    if (!name) return setLobbyErr("Enter your name.");
+    setLobbyErr(""); createBtn.disabled = true;
+    socket.emit("create_room", { name, playerId: st.playerId }, res => {
       createBtn.disabled = false;
-      if (res?.error) return setLobbyError(res.error);
-      state.roomId = res.room.id; state.playerIndex = res.room.yourPlayerIndex ?? res.playerIndex;
-      state.room = res.room; state.name = name; save(); setGameError(""); render();
+      if (res?.error) return setLobbyErr(res.error);
+      st.roomId = res.room.id;
+      st.playerIndex = res.room.yourPlayerIndex ?? 0;
+      st.room = res.room;
+      st.name = name;
+      st.myVote = null;
+      save(); render();
       history.replaceState(null, "", `/?room=${encodeURIComponent(res.room.id)}`);
     });
   }
 
   function joinRoom(roomId, quiet = false) {
-    ensureIdentity();
-    const name = nameInput.value.trim() || state.name;
-    if (!name) { if (!quiet) setLobbyError("Enter your name."); return; }
-    if (!roomId) { if (!quiet) setLobbyError("Enter a room code."); return; }
-    if (!quiet) setLobbyError("");
+    ensureId();
+    const name = nameInput.value.trim() || st.name;
+    if (!name)   { if (!quiet) setLobbyErr("Enter your name."); return; }
+    if (!roomId) { if (!quiet) setLobbyErr("Enter a room code."); return; }
+    if (!quiet)  setLobbyErr("");
     joinBtn.disabled = true;
-    socket.emit("join_room", { roomId: roomId.trim().toUpperCase(), name, playerId: state.playerId }, (res) => {
+    socket.emit("join_room", { roomId: roomId.trim().toUpperCase(), name, playerId: st.playerId }, res => {
       joinBtn.disabled = false;
-      if (res?.error) { if (!quiet) setLobbyError(res.error); if (quiet) { state.roomId = null; state.playerIndex = null; save(); } return; }
-      state.roomId = res.room.id; state.playerIndex = res.room.yourPlayerIndex ?? res.playerIndex;
-      state.room = res.room; state.name = name; nameInput.value = name; save(); setGameError(""); render();
+      if (res?.error) {
+        if (!quiet) setLobbyErr(res.error);
+        else { st.roomId = null; st.playerIndex = null; save(); }
+        return;
+      }
+      st.roomId = res.room.id;
+      st.playerIndex = res.room.yourPlayerIndex ?? res.playerIndex;
+      st.room = res.room;
+      st.name = name;
+      st.myVote = null;
+      nameInput.value = name;
+      save(); render();
       history.replaceState(null, "", `/?room=${encodeURIComponent(res.room.id)}`);
     });
   }
 
   function leaveRoom() {
-    state.roomId = null; state.playerIndex = null; state.room = null; save();
-    history.replaceState(null, "", "/"); showLobby();
+    st.roomId = null; st.playerIndex = null; st.room = null; st.myVote = null;
+    save(); history.replaceState(null, "", "/"); showLobby();
   }
 
   createBtn.addEventListener("click", createRoom);
   joinBtn.addEventListener("click", () => joinRoom(roomInput.value));
   leaveBtn.addEventListener("click", leaveRoom);
-  overlayClose.addEventListener("click", () => { overlay.classList.add("hidden"); leaveRoom(); });
-  copyLinkBtn.addEventListener("click", async () => {
-    if (!state.room) return;
-    const link = roomLink(state.room.id);
-    try { await navigator.clipboard.writeText(link); copyLinkBtn.textContent = "Copied!"; setTimeout(() => (copyLinkBtn.textContent = "Copy invite link"), 1400); }
-    catch { shareInfo.innerHTML = `Copy: <strong>${esc(link)}</strong>`; }
-  });
-  nameInput.addEventListener("input", () => { state.name = nameInput.value.trim(); save(); });
+  copyCodeBtn.addEventListener("click", copyLink);
+  copyLinkBtn.addEventListener("click", copyLink);
+  nameInput.addEventListener("input", () => { st.name = nameInput.value.trim(); save(); });
 
-  socket.on("room_state", (room) => {
+  // ── socket events ─────────────────────────────────────────
+  socket.on("room_state", room => {
     if (!room) return;
-    if (state.roomId && room.id !== state.roomId) return;
-    if (typeof room.yourPlayerIndex === "number") state.playerIndex = room.yourPlayerIndex;
-    state.room = room; state.roomId = room.id; save(); render();
+    if (st.roomId && room.id !== st.roomId) return;
+    if (typeof room.yourPlayerIndex === "number") st.playerIndex = room.yourPlayerIndex;
+    // keep myVote in sync after a new voting round
+    if (room.status === "voting" && room.votes) {
+      const myVotes = Object.entries(room.votes).find(([, ps]) => ps.includes(st.playerIndex));
+      st.myVote = myVotes?.[0] || null;
+    }
+    st.room = room; st.roomId = room.id; save(); render();
   });
 
+  // ── boot ──────────────────────────────────────────────────
   load();
-  if (state.name) nameInput.value = state.name;
-  const params = new URLSearchParams(window.location.search);
-  const roomParam = (params.get("room") || "").trim().toUpperCase();
+  if (st.name) nameInput.value = st.name;
+  const params     = new URLSearchParams(location.search);
+  const roomParam  = (params.get("room") || "").trim().toUpperCase();
   if (roomParam) roomInput.value = roomParam;
 
-  let hasConnectedOnce = false;
+  let connectedOnce = false;
   socket.on("connect", () => {
-    const wasReconnect = hasConnectedOnce; hasConnectedOnce = true;
-    const targetRoom = roomParam || state.roomId;
-    if (targetRoom && state.name && state.playerId) joinRoom(targetRoom, true);
-    else if (wasReconnect && state.roomId && state.name && state.playerId) joinRoom(state.roomId, true);
+    const wasReconnect = connectedOnce; connectedOnce = true;
+    const target = roomParam || st.roomId;
+    if (target && st.name && st.playerId) joinRoom(target, true);
+    else if (wasReconnect && st.roomId && st.name && st.playerId) joinRoom(st.roomId, true);
   });
 })();
