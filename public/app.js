@@ -191,7 +191,14 @@
   }
 
   // ── render room state ─────────────────────────────────────
-  function render() {
+  // When a game ends, the server flips status to "finished" in the very same
+  // update that carries the winning move (the mark that completed the line,
+  // the pair that got matched, the final RPS reveal, etc). If we jump straight
+  // to the game-over panel we never actually show that last move happening —
+  // it looks like the board "ate" it. So: on a fresh win, render the final
+  // board first (with the winning line / mark / reveal visible) and only
+  // then swap to the game-over panel a beat later.
+  function render(prevStatus, prevRoomId) {
     const r = st.room;
     showRoom();
     updateHeader(r);
@@ -199,11 +206,24 @@
 
     if (r.status === "waiting") { showPanel(waitingPanel); return; }
 
-    if (r.status === "voting") { renderVotePanel(r); return; }
+    if (r.status === "voting") { clearTimeout(st.finishTimer); renderVotePanel(r); return; }
 
-    if (r.status === "finished") { renderGameOver(r); return; }
+    if (r.status === "finished") {
+      const freshFinish = prevStatus === "playing" && prevRoomId === r.id;
+      if (freshFinish) {
+        renderGame(r); // show the final move for a moment before the overlay
+        clearTimeout(st.finishTimer);
+        st.finishTimer = setTimeout(() => {
+          if (st.room && st.room.id === r.id && st.room.status === "finished") renderGameOver(st.room);
+        }, 1400);
+      } else {
+        clearTimeout(st.finishTimer);
+        renderGameOver(r);
+      }
+      return;
+    }
 
-    if (r.status === "playing") { renderGame(r); return; }
+    if (r.status === "playing") { clearTimeout(st.finishTimer); renderGame(r); return; }
   }
 
   // ── vote panel ────────────────────────────────────────────
@@ -286,12 +306,26 @@
     return r.turn === st.playerIndex;
   }
 
+  function winnerBannerText(r) {
+    const w = r.winner;
+    if (!w) return "Game over";
+    if (w.type === "win") {
+      const me = r.players?.[st.playerIndex];
+      return w.name === me?.name ? "🏆 You win!" : `😔 ${w.name} wins!`;
+    }
+    if (w.type === "tie") return "🤝 It's a tie!";
+    return "Game over";
+  }
+
   function renderGame(r) {
     showPanel(gamePanel);
     setGameErr("");
 
     // turn banner
-    if (r.status !== "playing") {
+    if (r.status === "finished") {
+      turnBanner.textContent = winnerBannerText(r);
+      turnBanner.className = "turn-banner finished";
+    } else if (r.status !== "playing") {
       turnBanner.textContent = "";
       turnBanner.className = "turn-banner";
     } else if (r.gameType === "rps") {
@@ -508,6 +542,7 @@
   }
 
   function leaveRoom() {
+    clearTimeout(st.finishTimer);
     st.roomId = null; st.playerIndex = null; st.room = null; st.myVote = null;
     save(); history.replaceState(null, "", "/"); showLobby();
   }
@@ -529,7 +564,10 @@
       const myVotes = Object.entries(room.votes).find(([, ps]) => ps.includes(st.playerIndex));
       st.myVote = myVotes?.[0] || null;
     }
-    st.room = room; st.roomId = room.id; save(); render();
+    const prevStatus = st.room?.status;
+    const prevRoomId = st.room?.id;
+    st.room = room; st.roomId = room.id; save();
+    render(prevStatus, prevRoomId);
   });
 
   // ── boot ──────────────────────────────────────────────────
