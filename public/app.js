@@ -53,6 +53,7 @@
     { id: "tictactoe",name: "Tic-Tac-Toe", icon: "⭕" },
     { id: "connect4", name: "Connect 4", icon: "🔴" },
     { id: "rps",      name: "Rock Paper Scissors", icon: "✂️" },
+    { id: "jenga",    name: "Jenga", icon: "🧱" },
   ];
 
   const st = {
@@ -303,6 +304,7 @@
     if (!r || r.status !== "playing") return false;
     if (r.gameType === "rps") return !r.state.myPick;
     if (r.gameType === "memory") return r.turn === st.playerIndex && !r.state.lock;
+    if (r.gameType === "jenga") return r.turn === st.playerIndex && !r.state.lock;
     return r.turn === st.playerIndex;
   }
 
@@ -341,7 +343,9 @@
       turnBanner.className = "turn-banner your-turn";
     } else {
       const n = r.players[r.turn]?.name || "Opponent";
-      turnBanner.textContent = r.state?.lock ? "Checking…" : `${n}'s turn`;
+      let lockMsg = "Checking…";
+      if (r.gameType === "jenga") lockMsg = "Tower resetting…";
+      turnBanner.textContent = r.state?.lock ? lockMsg : `${n}'s turn`;
       turnBanner.className = "turn-banner";
     }
 
@@ -349,6 +353,7 @@
     else if (r.gameType === "tictactoe") renderTTT(r);
     else if (r.gameType === "connect4")  renderC4(r);
     else if (r.gameType === "rps")       renderRPS(r);
+    else if (r.gameType === "jenga")     renderJenga(r);
   }
 
   function sendAction(action) {
@@ -462,6 +467,50 @@
     </div>`;
     boardEl.querySelectorAll(".rps-btn:not(:disabled)").forEach(btn =>
       btn.addEventListener("click", () => sendAction({ type: "pick", choice: btn.dataset.choice }))
+    );
+  }
+
+  // jenga
+  function renderJenga(r) {
+    const s = r.state;
+    const myTurn = isMyTurn();
+    const disablePulls = !myTurn || r.status !== "playing" || s.lock;
+
+    const totalRows = 18; // ~3 blocks per row for 54 blocks
+    const filledRows = Math.max(0, Math.ceil(s.blocksLeft / 3));
+    const rowsHtml = Array.from({ length: totalRows }, (_, i) => {
+      const filled = i >= (totalRows - filledRows);
+      return `<div class="jenga-row ${filled ? "filled" : "gone"}"><span></span><span></span><span></span></div>`;
+    }).join("");
+
+    const lp = s.lastPull;
+    let flashHtml = "";
+    if (lp) {
+      const who = r.players?.[lp.player]?.name || "Someone";
+      flashHtml = lp.collapsed
+        ? `<div class="jenga-flash collapse">💥 ${who}'s pull brought it down!</div>`
+        : `<div class="jenga-flash safe">${who} pulled ${lp.risky ? "a risky double" : "safely"} — it held (${Math.round(lp.chance * 100)}% risk).</div>`;
+    }
+
+    const safePct = Math.round((s.safeChance ?? 0) * 100);
+    const riskyPct = Math.round((s.riskyChance ?? 0) * 100);
+
+    boardEl.innerHTML = `<div class="jenga-wrap">
+      <div class="muted small">Round ${s.round} · First to ${s.target} tower-falls wins</div>
+      <div class="jenga-tower ${lp?.collapsed ? "shake" : ""}">${rowsHtml}</div>
+      <div class="jenga-count">${s.blocksLeft} / ${s.totalBlocks} blocks left</div>
+      ${flashHtml}
+      <div class="jenga-actions">
+        <button class="btn jenga-pull" data-risky="false" ${disablePulls ? "disabled" : ""}>
+          Pull safe <span class="risk-chip ${safePct >= 50 ? "high" : ""}">${safePct}% risk</span>
+        </button>
+        <button class="btn jenga-pull risky" data-risky="true" ${disablePulls ? "disabled" : ""}>
+          Pull risky (2 blocks) <span class="risk-chip ${riskyPct >= 50 ? "high" : ""}">${riskyPct}% risk</span>
+        </button>
+      </div>
+    </div>`;
+    boardEl.querySelectorAll(".jenga-pull:not(:disabled)").forEach(btn =>
+      btn.addEventListener("click", () => sendAction({ type: "pull", risky: btn.dataset.risky === "true" }))
     );
   }
 
