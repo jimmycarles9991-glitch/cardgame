@@ -134,6 +134,12 @@ io.on("connection", (socket) => {
           if (updated) emitRoom(updated);
         }, 950);
       }
+      if (result.action === "collapse") {
+        setTimeout(() => {
+          const updated = games.resolveJengaCollapse(rid);
+          if (updated) emitRoom(updated);
+        }, 1600);
+      }
       if (result.gameOver) {
         notifyGameEnd(result.room).catch(err => console.error("[discord] notify failed", err?.message || err));
       }

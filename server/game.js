@@ -1,5 +1,5 @@
 const MEMORY_EMOJIS = ["🐶", "🐱", "🐭", "🐹", "🦊", "🐻", "🐼", "🐸"];
-export const SUPPORTED_GAMES = ["memory", "tictactoe", "connect4", "rps"];
+export const SUPPORTED_GAMES = ["memory", "tictactoe", "connect4", "rps", "jenga"];
 
 function shuffle(arr) {
   const a = [...arr];
@@ -207,6 +207,93 @@ function rpsPublicState(state, playerIndex) {
   };
 }
 
+// ── Jenga (push-your-luck tower) ───────────────────────────────
+function makeJengaState() {
+  return {
+    totalBlocks: 54,
+    minBlocks: 6,
+    blocksLeft: 54,
+    pulls: 0,
+    round: 1,
+    target: 3,
+    lock: false,     // true while the collapsed tower is on screen, resetting
+    lastPull: null,  // { player, risky, collapsed, chance }
+    history: [],      // [{ round, loserIndex }]
+  };
+}
+
+// chance grows as more blocks come out, and spikes hard near the structural floor
+function jengaCollapseChance(pulls, risky, blocksLeft, minBlocks) {
+  const aboveFloor = Math.max(0, blocksLeft - minBlocks);
+  const scarcity = aboveFloor <= 6 ? (6 - aboveFloor) * 0.08 : 0;
+  const base = Math.min(0.8, 0.05 + pulls * 0.035 + scarcity);
+  const chance = risky ? Math.min(0.92, base * 1.75) : base;
+  return Math.round(chance * 100) / 100;
+}
+
+function jengaAction(room, playerIndex, action) {
+  if (action.type !== "pull") return { error: "Unknown action." };
+  const s = room.state;
+  if (s.lock) return { error: "The tower is resetting." };
+  const risky = !!action.risky;
+  const cost = risky ? 2 : 1;
+  if (cost > s.blocksLeft) return { error: risky ? "Not enough blocks left for a risky pull." : "No blocks left to pull." };
+
+  const chance = jengaCollapseChance(s.pulls, risky, s.blocksLeft, s.minBlocks);
+  const remainingAfter = s.blocksLeft - cost;
+  const collapsed = remainingAfter <= 0 || Math.random() < chance;
+
+  s.pulls += 1;
+  s.blocksLeft = Math.max(0, remainingAfter);
+  s.lastPull = { player: playerIndex, risky, collapsed, chance };
+
+  if (collapsed) {
+    const winnerIndex = playerIndex === 0 ? 1 : 0;
+    room.players[winnerIndex].score += 1;
+    s.history.push({ round: s.round, loserIndex: playerIndex });
+
+    if (room.players[winnerIndex].score >= s.target) {
+      room.status = "finished";
+      room.winner = { type: "win", player: room.players[winnerIndex] };
+      return { room, gameOver: true };
+    }
+    // pause on the collapsed tower so it's visible before the next round starts
+    s.lock = true;
+    return { room, action: "collapse" };
+  }
+
+  room.turn = room.turn === 0 ? 1 : 0;
+  return { room, action: "pull" };
+}
+
+function jengaResolveCollapse(room) {
+  const s = room.state;
+  if (!s.lock) return null;
+  s.round += 1;
+  s.blocksLeft = s.totalBlocks;
+  s.pulls = 0;
+  s.lastPull = null;
+  s.lock = false;
+  room.turn = room.turn === 0 ? 1 : 0;
+  return room;
+}
+
+function jengaPublicState(state) {
+  return {
+    totalBlocks: state.totalBlocks,
+    minBlocks: state.minBlocks,
+    blocksLeft: state.blocksLeft,
+    pulls: state.pulls,
+    round: state.round,
+    target: state.target,
+    lock: state.lock,
+    lastPull: state.lastPull,
+    history: state.history.slice(-10),
+    safeChance: jengaCollapseChance(state.pulls, false, state.blocksLeft, state.minBlocks),
+    riskyChance: jengaCollapseChance(state.pulls, true, state.blocksLeft, state.minBlocks),
+  };
+}
+
 // ── Shared ────────────────────────────────────────────────────
 function computeWinnerByScore(room) {
   const [p1, p2] = room.players;
@@ -224,6 +311,7 @@ function makeState(gameType, config = {}) {
   if (gameType === "tictactoe") return makeTttState();
   if (gameType === "connect4")  return makeC4State();
   if (gameType === "rps")       return makeRpsState();
+  if (gameType === "jenga")     return makeJengaState();
   throw new Error("Unknown game type");
 }
 
@@ -382,6 +470,7 @@ export class GameManager {
     if (room.gameType === "memory")    return memoryAction(room, playerIndex, action);
     if (room.gameType === "tictactoe") return tttAction(room, playerIndex, action);
     if (room.gameType === "connect4")  return c4Action(room, playerIndex, action);
+    if (room.gameType === "jenga")     return jengaAction(room, playerIndex, action);
     return { error: "Unknown game type." };
   }
 
@@ -389,6 +478,12 @@ export class GameManager {
     const room = this.getRoom(roomId);
     if (!room || room.gameType !== "memory") return null;
     return memoryResolve(room);
+  }
+
+  resolveJengaCollapse(roomId) {
+    const room = this.getRoom(roomId);
+    if (!room || room.gameType !== "jenga") return null;
+    return jengaResolveCollapse(room);
   }
 
   publicRoom(room, playerIndex = null) {
@@ -406,6 +501,7 @@ export class GameManager {
       else if (room.gameType === "tictactoe") base.state = tttPublicState(room.state);
       else if (room.gameType === "connect4")  base.state = c4PublicState(room.state);
       else if (room.gameType === "rps")  base.state = rpsPublicState(room.state, playerIndex);
+      else if (room.gameType === "jenga") base.state = jengaPublicState(room.state);
     }
     return base;
   }
